@@ -34,6 +34,7 @@ from tagger_core.postprocess import (
     merge_tag_results,
 )
 from tagger_core import presets as preset_store
+from tagger_core.subgroups import classify_general_subgroup
 from tagger_core.preprocess import (
     build_animetimm_transform,
     preprocess_mldanbooru_onnx,
@@ -163,6 +164,66 @@ def test_postprocess_and_merge() -> None:
     assert combine_booru_and_nl("1girl, solo", "A sunlit portrait.", "Booru -> NL", "Comma") == "1girl, solo, A sunlit portrait."
     assert combine_booru_and_nl("1girl, solo", "A sunlit portrait.", "NL -> Booru", "Newline") == "A sunlit portrait.\n1girl, solo"
     print("ok   postprocess (per-category thresholds, kaomojis, bracket escaping, regex safety, keep/exclude, dual merge, NL combine)")
+
+
+def test_subgroups_and_thresholds() -> None:
+    # Classification precision checks (including tricky edge cases)
+    assert classify_general_subgroup("blue_cardigan") == "clothing"
+    assert classify_general_subgroup("cropped_jacket") == "clothing"
+    assert classify_general_subgroup("school_uniform") == "clothing"
+    assert classify_general_subgroup("from_above") == "camera"
+    assert classify_general_subgroup("cowboy_shot") == "camera"
+    assert classify_general_subgroup("cropped_head") == "camera"
+    assert classify_general_subgroup("pov_hands") == "camera"
+    assert classify_general_subgroup("standing") == "pose"
+    assert classify_general_subgroup("arms_up") == "pose"
+    assert classify_general_subgroup("looking_at_viewer") == "pose"
+    # Non-false-positive checks
+    for neg in ("collarbone", "boy_on_top", "muffin_top", "poverty", "blue_eyes", "brown_hair", "bookshelf", "portrait_(object)"):
+        assert classify_general_subgroup(neg) is None, f"Unexpected subgroup for {neg}: {classify_general_subgroup(neg)}"
+
+    res = TagResult(
+        model_name="PixAI v1.0",
+        categories={
+            "general": {
+                "1girl": 0.95,
+                "blue_cardigan": 0.40,
+                "from_above": 0.35,
+                "arms_up": 0.30,
+                "brown_hair": 0.25,
+            }
+        },
+        default_thresholds={"general": 0.17},
+    )
+    # Custom subgroup thresholds override general even with use_model_defaults=True
+    out_strict = apply_filters(
+        res,
+        FilterOptions(
+            use_model_defaults=True,
+            use_subgroup_thresholds=True,
+            clothing_threshold=0.50,  # drops blue_cardigan (0.40)
+            camera_threshold=0.20,    # keeps from_above (0.35)
+            pose_threshold=0.45,      # drops arms_up (0.30)
+        ),
+    )
+    assert "blue cardigan" not in out_strict.tags_list
+    assert "from above" in out_strict.tags_list
+    assert "arms up" not in out_strict.tags_list
+    assert "brown hair" in out_strict.tags_list  # still uses model default 0.17
+    assert "camera" in out_strict.subgroup_scores
+
+    # Disable clothing subgroup completely
+    out_nocloth = apply_filters(
+        res,
+        FilterOptions(
+            use_model_defaults=True,
+            enabled_subgroups=("camera", "pose"),
+        ),
+    )
+    assert "blue cardigan" not in out_nocloth.tags_list
+    assert "from above" in out_nocloth.tags_list
+    assert "arms up" in out_nocloth.tags_list
+    print("ok   subgroups (Clothing, Camera Angle, Pose classification, custom thresholds, include toggles)")
 
 
 def test_presets_and_batch() -> None:
@@ -336,6 +397,11 @@ def test_reforge_gradio4_ui_integration() -> None:
                 "reforge_tagger_send_inpaint",
                 "reforge_tagger_model1",
                 "reforge_tagger_model2",
+                "reforge_tagger_reset_thresh",
+                "reforge_tagger_clothing_thresh",
+                "reforge_tagger_camera_thresh",
+                "reforge_tagger_pose_thresh",
+                "reforge_tagger_subgroups",
             }
             missing = required - elem_ids
             assert not missing, f"Missing Gradio 4 elem_ids: {missing}"
@@ -370,6 +436,7 @@ def main() -> int:
     test_preprocessors()
     test_vitdet_tiny_forward()
     test_postprocess_and_merge()
+    test_subgroups_and_thresholds()
     test_presets_and_batch()
     test_openai_vlm_http_client()
     test_local_pixai_v09_onnx_if_present()

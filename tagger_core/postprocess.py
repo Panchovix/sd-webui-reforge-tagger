@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 from typing import Dict, List, Optional, Tuple
 
 from tagger_core.interrogators import TagResult
+from tagger_core.subgroups import SUBGROUPS, classify_general_subgroup
 
 KAOMOJIS = {
     "0_0", "(o)_(o)", "+_+", "+_-", "._.", "<o>_<o>", "<|>_<|>", "=_=",
@@ -26,7 +27,12 @@ class FilterOptions:
     style_threshold: float = 0.20
     meta_threshold: float = 0.25
     rating_threshold: float = 0.45
+    use_subgroup_thresholds: bool = False
+    clothing_threshold: float = 0.35
+    camera_threshold: float = 0.35
+    pose_threshold: float = 0.35
     enabled_categories: Tuple[str, ...] = ("general", "character", "copyright", "style", "meta", "artist")
+    enabled_subgroups: Tuple[str, ...] = SUBGROUPS
     include_rating_in_output: bool = False
     replace_underscore: bool = True
     escape_brackets: bool = False
@@ -49,6 +55,7 @@ class FormattedTagOutput:
     tag_scores: Dict[str, float]
     category_scores: Dict[str, Dict[str, float]]
     ratings: Dict[str, float]
+    subgroup_scores: Dict[str, Dict[str, float]] = field(default_factory=dict)
     nl_caption: str = ""
     warning: str = ""
 
@@ -80,7 +87,21 @@ def _compile_optional_regex(pattern: str, label: str) -> Tuple[Optional[re.Patte
         return None, f"Invalid {label} regex ignored: {exc}"
 
 
-def _threshold_for(result: TagResult, cat: str, raw_tag: str, opts: FilterOptions) -> float:
+def _threshold_for(
+    result: TagResult,
+    cat: str,
+    raw_tag: str,
+    opts: FilterOptions,
+    subgroup: Optional[str] = None,
+) -> float:
+    if cat == "general" and subgroup is not None and opts.use_subgroup_thresholds:
+        sg_map = {
+            "clothing": opts.clothing_threshold,
+            "camera": opts.camera_threshold,
+            "pose": opts.pose_threshold,
+        }
+        if subgroup in sg_map:
+            return float(sg_map[subgroup])
     if opts.use_model_defaults:
         if result.per_tag_thresholds and raw_tag in result.per_tag_thresholds:
             return float(result.per_tag_thresholds[raw_tag])
@@ -143,6 +164,7 @@ def apply_filters(result: TagResult, opts: FilterOptions) -> FormattedTagOutput:
         warnings.append(w2)
 
     active_cats = set(opts.enabled_categories)
+    active_subgroups = set(opts.enabled_subgroups)
     if opts.include_rating_in_output:
         active_cats.add("rating")
     else:
@@ -150,6 +172,7 @@ def apply_filters(result: TagResult, opts: FilterOptions) -> FormattedTagOutput:
 
     selected: List[Tuple[str, str, float]] = []  # (cat, raw_tag, score)
     cat_scores: Dict[str, Dict[str, float]] = {}
+    subgroup_scores: Dict[str, Dict[str, float]] = {}
 
     for cat in CATEGORY_DISPLAY_ORDER:
         bucket = result.categories.get(cat)
@@ -161,11 +184,16 @@ def apply_filters(result: TagResult, opts: FilterOptions) -> FormattedTagOutput:
         for raw_tag, score in bucket.items():
             nk = _norm_key(raw_tag)
             fmt_preview = format_tag(raw_tag, replace_underscore=opts.replace_underscore, escape_brackets=False)
+            subgroup = classify_general_subgroup(raw_tag) if cat == "general" else None
             if nk in keep_set:
                 selected.append((cat, raw_tag, score))
                 kept_bucket[raw_tag] = score
+                if subgroup is not None:
+                    subgroup_scores.setdefault(subgroup, {})[raw_tag] = score
                 continue
-            thresh = _threshold_for(result, cat, raw_tag, opts)
+            if subgroup is not None and subgroup not in active_subgroups:
+                continue
+            thresh = _threshold_for(result, cat, raw_tag, opts, subgroup=subgroup)
             if score < thresh:
                 continue
             if nk in exclude_set:
@@ -174,8 +202,16 @@ def apply_filters(result: TagResult, opts: FilterOptions) -> FormattedTagOutput:
                 continue
             selected.append((cat, raw_tag, score))
             kept_bucket[raw_tag] = score
+            if subgroup is not None:
+                subgroup_scores.setdefault(subgroup, {})[raw_tag] = score
         if kept_bucket:
             cat_scores[cat] = dict(sorted(kept_bucket.items(), key=lambda kv: kv[1], reverse=True))
+
+    subgroup_scores_sorted = {
+        sg: dict(sorted(vals.items(), key=lambda kv: kv[1], reverse=True))
+        for sg, vals in subgroup_scores.items()
+        if vals
+    }
 
     # Deduplicate same tag appearing in multiple categories (keep highest confidence)
     dedup: Dict[str, Tuple[str, str, float]] = {}
@@ -237,6 +273,7 @@ def apply_filters(result: TagResult, opts: FilterOptions) -> FormattedTagOutput:
         tag_scores=score_map,
         category_scores=cat_scores,
         ratings=ratings_sorted,
+        subgroup_scores=subgroup_scores_sorted,
         nl_caption=result.nl_caption,
         warning="; ".join(warnings),
     )

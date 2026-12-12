@@ -25,7 +25,7 @@ Select **OpenAI-Compatible VLM (HTTP)** as Model 2 to combine Booru tags with na
 - Dedicated **Tagger** tab with **Single Image** and **Batch Directory** modes (`Skip`, `Overwrite`, `Append`, `Prepend`, recursive traversal, tag frequency summary)
 - Direct transfer buttons to **txt2img**, **img2img** (image + tags or tags only), and **inpaint**
 - Dual-model merging (Booru + Booru average/max, or Booru + VLM natural language)
-- Per-category thresholds and category filters with one-click model-recommended defaults
+- Per-category thresholds (General, Character, Copyright / Series, Style / Artist, Meta, Rating) with auto-filled model defaults on switch, plus independent Danbooru sub-group thresholds and include toggles for **Clothing**, **Camera Angle**, and **Pose** across all Booru models
 - Kaomoji-safe underscore replacement, bracket escaping, keep/exclude lists, regex exclude and search/replace, additional tags with configurable insertion point, and JSON presets
 - Automatic VRAM unloading after tagging so tagger weights do not compete with loaded diffusion checkpoints
 - REST API endpoints: `GET /tagger/v1/interrogators`, `POST /tagger/v1/interrogate`, `POST /tagger/v1/unload`

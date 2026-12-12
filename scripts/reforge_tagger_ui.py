@@ -7,7 +7,7 @@ import io
 from pathlib import Path
 import sys
 import time
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import gradio as gr
 from PIL import Image
@@ -32,10 +32,13 @@ from tagger_core.postprocess import (
     merge_tag_results,
 )
 from tagger_core import presets as preset_store
+from tagger_core.subgroups import SUBGROUPS
 
 NL_VLM_KEY = "__openai_vlm__"
 DEFAULT_MODEL_1 = "wd-eva02-tagger-2026-canary"
 DEFAULT_CATEGORIES = ["general", "character", "copyright", "style", "meta", "artist"]
+SUBGROUP_CHOICES = [("Clothing", "clothing"), ("Camera Angle", "camera"), ("Pose", "pose")]
+DEFAULT_SUBGROUPS = list(SUBGROUPS)
 
 PRESET_FIELD_KEYS = [
     "model1",
@@ -53,7 +56,12 @@ PRESET_FIELD_KEYS = [
     "style_threshold",
     "meta_threshold",
     "rating_threshold",
+    "use_subgroup_thresholds",
+    "clothing_threshold",
+    "camera_threshold",
+    "pose_threshold",
     "enabled_categories",
+    "enabled_subgroups",
     "include_rating",
     "replace_underscore",
     "escape_brackets",
@@ -77,6 +85,19 @@ PRESET_FIELD_KEYS = [
 ]
 
 
+def _default_thresholds_for_model(model_key: str) -> Tuple[float, float, float, float, float, float, float, float, float]:
+    """Return (general, character, copyright, style, meta, rating, clothing, camera, pose) defaults."""
+    itr = MANAGER.registry.get(model_key)
+    defs = dict(itr.default_thresholds) if itr is not None else {}
+    g = float(defs.get("general", 0.35))
+    c = float(defs.get("character", 0.85))
+    cp = float(defs.get("copyright", 0.25))
+    st = float(defs.get("style", defs.get("artist", 0.20)))
+    mt = float(defs.get("meta", 0.25))
+    rt = float(defs.get("rating", 0.45))
+    return (g, c, cp, st, mt, rt, g, g, g)
+
+
 def _model1_choices() -> List[Tuple[str, str]]:
     return MANAGER.list_choices()
 
@@ -85,7 +106,11 @@ def _model2_choices() -> List[Tuple[str, str]]:
     return [("None", "None"), ("OpenAI-Compatible VLM (HTTP)", NL_VLM_KEY)] + MANAGER.list_choices()
 
 
-def _format_category_markdown(cat_scores: Dict[str, Dict[str, float]], nl_caption: str = "") -> str:
+def _format_category_markdown(
+    cat_scores: Dict[str, Dict[str, float]],
+    subgroup_scores: Optional[Dict[str, Dict[str, float]]] = None,
+    nl_caption: str = "",
+) -> str:
     lines: List[str] = []
     for cat in CATEGORY_DISPLAY_ORDER:
         bucket = cat_scores.get(cat)
@@ -94,6 +119,15 @@ def _format_category_markdown(cat_scores: Dict[str, Dict[str, float]], nl_captio
         items = ", ".join(f"`{k}` ({v:.2f})" for k, v in list(bucket.items())[:40])
         suffix = f" ... (+{len(bucket) - 40} more)" if len(bucket) > 40 else ""
         lines.append(f"**{cat.capitalize()} ({len(bucket)}):** {items}{suffix}")
+    if subgroup_scores:
+        sg_labels = {"clothing": "Clothing (sub-group)", "camera": "Camera Angle (sub-group)", "pose": "Pose (sub-group)"}
+        for sg in SUBGROUPS:
+            bucket = subgroup_scores.get(sg)
+            if not bucket:
+                continue
+            items = ", ".join(f"`{k}` ({v:.2f})" for k, v in list(bucket.items())[:30])
+            suffix = f" ... (+{len(bucket) - 30} more)" if len(bucket) > 30 else ""
+            lines.append(f"**{sg_labels[sg]} ({len(bucket)}):** {items}{suffix}")
     if nl_caption:
         lines.append(f"**Natural Language Caption:** {nl_caption}")
     return "\n\n".join(lines) if lines else "_No tags above threshold._"
@@ -107,7 +141,12 @@ def _build_filter_options(
     style_threshold: float,
     meta_threshold: float,
     rating_threshold: float,
+    use_subgroup_thresholds: bool,
+    clothing_threshold: float,
+    camera_threshold: float,
+    pose_threshold: float,
     enabled_categories: List[str],
+    enabled_subgroups: List[str],
     include_rating: bool,
     replace_underscore: bool,
     escape_brackets: bool,
@@ -130,7 +169,12 @@ def _build_filter_options(
         style_threshold=float(style_threshold),
         meta_threshold=float(meta_threshold),
         rating_threshold=float(rating_threshold),
+        use_subgroup_thresholds=bool(use_subgroup_thresholds),
+        clothing_threshold=float(clothing_threshold),
+        camera_threshold=float(camera_threshold),
+        pose_threshold=float(pose_threshold),
         enabled_categories=tuple(enabled_categories or ()),
+        enabled_subgroups=tuple(enabled_subgroups or ()),
         include_rating_in_output=bool(include_rating),
         replace_underscore=bool(replace_underscore),
         escape_brackets=bool(escape_brackets),
@@ -166,7 +210,7 @@ def interrogate_pil(
     vlm_user_prompt: str = "",
     vlm_temperature: float = 0.7,
     vlm_max_tokens: int = 512,
-) -> Tuple[str, List[str], Dict[str, float], Dict[str, float], Dict[str, Dict[str, float]], str, str]:
+) -> Tuple[str, List[str], Dict[str, float], Dict[str, float], Dict[str, Dict[str, float]], Dict[str, Dict[str, float]], str, str]:
     """Run Model 1 (+ optional Model 2 Booru merge or HTTP VLM) and return formatted outputs."""
     t0 = time.perf_counter()
     try:
@@ -216,6 +260,7 @@ def interrogate_pil(
             formatted.ratings,
             formatted.tag_scores,
             formatted.category_scores,
+            formatted.subgroup_scores,
             nl_caption,
             status,
         )
@@ -229,6 +274,7 @@ def on_ui_tabs():
     m2_choices = _model2_choices()
     default_m1 = DEFAULT_MODEL_1 if any(k == DEFAULT_MODEL_1 for _, k in m1_choices) else (m1_choices[0][1] if m1_choices else "")
     dev_choices = available_devices()
+    init_g, init_c, init_cp, init_st, init_mt, init_rt, init_cloth, init_cam, init_pose = _default_thresholds_for_model(default_m1)
 
     with gr.Blocks(analytics_enabled=False) as tagger_tab:
         with gr.Row(equal_height=False, elem_id="reforge_tagger_root"):
@@ -312,23 +358,45 @@ def on_ui_tabs():
                 with gr.Accordion("Thresholds & Categories", open=True, elem_id="reforge_tagger_thresh_acc"):
                     with gr.Row(equal_height=False):
                         use_model_defaults_cb = gr.Checkbox(
-                            label="Use model recommended thresholds (e.g. 0.61 Canary, per-category PixAI 1.0)",
+                            label="Use model recommended thresholds (auto-fills on model switch)",
                             value=True,
+                            scale=3,
                             elem_id="reforge_tagger_use_defaults",
                         )
+                        btn_reset_thresh = gr.Button(
+                            "Reset Defaults",
+                            scale=1,
+                            elem_id="reforge_tagger_reset_thresh",
+                        )
                     with gr.Row(equal_height=False):
-                        general_thresh = gr.Slider(0.0, 1.0, value=0.35, step=0.01, label="General")
-                        character_thresh = gr.Slider(0.0, 1.0, value=0.85, step=0.01, label="Character")
-                        copyright_thresh = gr.Slider(0.0, 1.0, value=0.25, step=0.01, label="Copyright")
+                        general_thresh = gr.Slider(0.0, 1.0, value=init_g, step=0.01, label="General", elem_id="reforge_tagger_general_thresh")
+                        character_thresh = gr.Slider(0.0, 1.0, value=init_c, step=0.01, label="Character", elem_id="reforge_tagger_character_thresh")
+                        copyright_thresh = gr.Slider(0.0, 1.0, value=init_cp, step=0.01, label="Copyright / Series", elem_id="reforge_tagger_copyright_thresh")
                     with gr.Row(equal_height=False):
-                        style_thresh = gr.Slider(0.0, 1.0, value=0.20, step=0.01, label="Style / Artist")
-                        meta_thresh = gr.Slider(0.0, 1.0, value=0.25, step=0.01, label="Meta")
-                        rating_thresh = gr.Slider(0.0, 1.0, value=0.45, step=0.01, label="Rating")
+                        style_thresh = gr.Slider(0.0, 1.0, value=init_st, step=0.01, label="Style / Artist", elem_id="reforge_tagger_style_thresh")
+                        meta_thresh = gr.Slider(0.0, 1.0, value=init_mt, step=0.01, label="Meta", elem_id="reforge_tagger_meta_thresh")
+                        rating_thresh = gr.Slider(0.0, 1.0, value=init_rt, step=0.01, label="Rating", elem_id="reforge_tagger_rating_thresh")
+                    with gr.Row(equal_height=False):
+                        use_subgroup_thresh_cb = gr.Checkbox(
+                            label="Custom sub-group thresholds (Clothing / Camera Angle / Pose; inherits General when off)",
+                            value=False,
+                            elem_id="reforge_tagger_use_subgroup_thresh",
+                        )
+                    with gr.Row(equal_height=False):
+                        clothing_thresh = gr.Slider(0.0, 1.0, value=init_cloth, step=0.01, label="Clothing", elem_id="reforge_tagger_clothing_thresh")
+                        camera_thresh = gr.Slider(0.0, 1.0, value=init_cam, step=0.01, label="Camera Angle", elem_id="reforge_tagger_camera_thresh")
+                        pose_thresh = gr.Slider(0.0, 1.0, value=init_pose, step=0.01, label="Pose", elem_id="reforge_tagger_pose_thresh")
                     enabled_cats = gr.CheckboxGroup(
                         label="Categories to include",
                         choices=DEFAULT_CATEGORIES,
                         value=DEFAULT_CATEGORIES,
                         elem_id="reforge_tagger_categories",
+                    )
+                    enabled_subgroups = gr.CheckboxGroup(
+                        label="General sub-groups to include (uncheck to strip all matching tags)",
+                        choices=SUBGROUP_CHOICES,
+                        value=DEFAULT_SUBGROUPS,
+                        elem_id="reforge_tagger_subgroups",
                     )
                     with gr.Row(equal_height=False):
                         include_rating_cb = gr.Checkbox(label="Include rating tag in prompt", value=False)
@@ -462,7 +530,12 @@ def on_ui_tabs():
             style_thresh,
             meta_thresh,
             rating_thresh,
+            use_subgroup_thresh_cb,
+            clothing_thresh,
+            camera_thresh,
+            pose_thresh,
             enabled_cats,
+            enabled_subgroups,
             include_rating_cb,
             replace_underscore_cb,
             escape_brackets_cb,
@@ -502,7 +575,12 @@ def on_ui_tabs():
             style_thresh,
             meta_thresh,
             rating_thresh,
+            use_subgroup_thresh_cb,
+            clothing_thresh,
+            camera_thresh,
+            pose_thresh,
             enabled_cats,
+            enabled_subgroups,
             include_rating_cb,
             replace_underscore_cb,
             escape_brackets_cb,
@@ -530,16 +608,18 @@ def on_ui_tabs():
                 return "", "_Please upload or paste an image first._", None, None, "_No image provided._"
             (
                 m1, m2, merge_mode, comb_order, comb_sep, dev, prec, unload_after,
-                use_defs, g_t, c_t, cp_t, st_t, mt_t, r_t, cats, inc_r,
+                use_defs, g_t, c_t, cp_t, st_t, mt_t, r_t,
+                use_sg, cl_t, cam_t, pos_t, cats, subgs, inc_r,
                 rep_u, esc_b, sort_m, max_t, keep_t, exc_t, exc_re, srch_re, repl_t, add_t, ins_pos, ins_off,
                 v_url, v_mod, v_key, v_inj, v_sys, v_usr, v_tmp, v_mtok,
             ) = args
             fopts = _build_filter_options(
-                use_defs, g_t, c_t, cp_t, st_t, mt_t, r_t, cats, inc_r,
+                use_defs, g_t, c_t, cp_t, st_t, mt_t, r_t,
+                use_sg, cl_t, cam_t, pos_t, cats, subgs, inc_r,
                 rep_u, esc_b, sort_m, max_t, keep_t, exc_t, exc_re, srch_re, repl_t, add_t, ins_pos, ins_off,
             )
             try:
-                text, _, ratings, scores, cat_scores, nl_cap, status = interrogate_pil(
+                text, _, ratings, scores, cat_scores, sg_scores, nl_cap, status = interrogate_pil(
                     image=image,
                     model1_key=m1,
                     model2_key=m2,
@@ -565,7 +645,7 @@ def on_ui_tabs():
                     status,
                     ratings or None,
                     top_scores,
-                    _format_category_markdown(cat_scores, nl_cap),
+                    _format_category_markdown(cat_scores, sg_scores, nl_cap),
                 )
             except Exception as exc:
                 return "", f"**Error:** {exc}", None, None, f"**Error:** `{exc}`"
@@ -602,18 +682,20 @@ def on_ui_tabs():
                 return "", "**Error:** Please enter an input directory.", None, None, "_Missing input directory._"
             (
                 m1, m2, merge_mode, comb_order, comb_sep, dev, prec, unload_after,
-                use_defs, g_t, c_t, cp_t, st_t, mt_t, r_t, cats, inc_r,
+                use_defs, g_t, c_t, cp_t, st_t, mt_t, r_t,
+                use_sg, cl_t, cam_t, pos_t, cats, subgs, inc_r,
                 rep_u, esc_b, sort_m, max_t, keep_t, exc_t, exc_re, srch_re, repl_t, add_t, ins_pos, ins_off,
                 v_url, v_mod, v_key, v_inj, v_sys, v_usr, v_tmp, v_mtok,
             ) = args
             fopts = _build_filter_options(
-                use_defs, g_t, c_t, cp_t, st_t, mt_t, r_t, cats, inc_r,
+                use_defs, g_t, c_t, cp_t, st_t, mt_t, r_t,
+                use_sg, cl_t, cam_t, pos_t, cats, subgs, inc_r,
                 rep_u, esc_b, sort_m, max_t, keep_t, exc_t, exc_re, srch_re, repl_t, add_t, ins_pos, ins_off,
             )
             t0 = time.perf_counter()
 
             def _tag_one(im: Image.Image):
-                text, tags_list, _, _, _, _, _ = interrogate_pil(
+                text, tags_list, _, _, _, _, _, _ = interrogate_pil(
                     image=im,
                     model1_key=m1,
                     model2_key=m2,
@@ -691,6 +773,44 @@ def on_ui_tabs():
             msg = f"Deleted preset `{name}`." if ok else f"Preset `{name}` not found."
             return gr.update(choices=choices, value=None), msg
 
+        def _sync_model_defaults(m1_key, use_defs):
+            if not use_defs:
+                return [gr.update()] * 10
+            g, c, cp, st, mt, rt, cl, cam, pos = _default_thresholds_for_model(m1_key)
+            return [g, c, cp, st, mt, rt, False, cl, cam, pos]
+
+        def _reset_defaults_handler(m1_key):
+            g, c, cp, st, mt, rt, cl, cam, pos = _default_thresholds_for_model(m1_key)
+            return [True, g, c, cp, st, mt, rt, False, cl, cam, pos, f"Reset thresholds to recommended defaults for `{m1_key}`."]
+
+        thresh_sync_outputs = [
+            general_thresh,
+            character_thresh,
+            copyright_thresh,
+            style_thresh,
+            meta_thresh,
+            rating_thresh,
+            use_subgroup_thresh_cb,
+            clothing_thresh,
+            camera_thresh,
+            pose_thresh,
+        ]
+
+        model1_dd.input(
+            fn=_sync_model_defaults,
+            inputs=[model1_dd, use_model_defaults_cb],
+            outputs=thresh_sync_outputs,
+        )
+        btn_reset_thresh.click(
+            fn=_reset_defaults_handler,
+            inputs=[model1_dd],
+            outputs=[use_model_defaults_cb] + thresh_sync_outputs + [status_md],
+        )
+        for sl in (general_thresh, character_thresh, copyright_thresh, style_thresh, meta_thresh, rating_thresh):
+            sl.input(fn=lambda: False, inputs=[], outputs=[use_model_defaults_cb])
+        for sg_sl in (clothing_thresh, camera_thresh, pose_thresh):
+            sg_sl.input(fn=lambda: True, inputs=[], outputs=[use_subgroup_thresh_cb])
+
         tag_outputs = [output_tags, status_md, rating_label, tags_label, breakdown_md]
 
         btn_tag.click(fn=_run_single, inputs=[input_image] + common_inputs, outputs=tag_outputs)
@@ -742,6 +862,15 @@ def on_app_started(_demo, app):
         use_model_defaults: bool = True
         threshold: float = 0.35
         character_threshold: float = 0.85
+        copyright_threshold: float = 0.25
+        style_threshold: float = 0.20
+        meta_threshold: float = 0.25
+        rating_threshold: float = 0.45
+        use_subgroup_thresholds: bool = False
+        clothing_threshold: Optional[float] = None
+        camera_threshold: Optional[float] = None
+        pose_threshold: Optional[float] = None
+        enabled_subgroups: List[str] = list(SUBGROUPS)
         replace_underscore: bool = True
         escape_brackets: bool = False
         include_rating: bool = False
@@ -775,10 +904,25 @@ def on_app_started(_demo, app):
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Invalid base64 image: {exc}") from exc
 
+        use_sg = bool(
+            req.use_subgroup_thresholds
+            or req.clothing_threshold is not None
+            or req.camera_threshold is not None
+            or req.pose_threshold is not None
+        )
         fopts = FilterOptions(
             use_model_defaults=req.use_model_defaults,
             general_threshold=req.threshold,
             character_threshold=req.character_threshold,
+            copyright_threshold=req.copyright_threshold,
+            style_threshold=req.style_threshold,
+            meta_threshold=req.meta_threshold,
+            rating_threshold=req.rating_threshold,
+            use_subgroup_thresholds=use_sg,
+            clothing_threshold=req.threshold if req.clothing_threshold is None else req.clothing_threshold,
+            camera_threshold=req.threshold if req.camera_threshold is None else req.camera_threshold,
+            pose_threshold=req.threshold if req.pose_threshold is None else req.pose_threshold,
+            enabled_subgroups=tuple(req.enabled_subgroups),
             include_rating_in_output=req.include_rating,
             replace_underscore=req.replace_underscore,
             escape_brackets=req.escape_brackets,
@@ -787,7 +931,7 @@ def on_app_started(_demo, app):
             additional_tags=req.additional_tags,
         )
         try:
-            text, tags_list, ratings, scores, cat_scores, nl_cap, status = interrogate_pil(
+            text, tags_list, ratings, scores, cat_scores, sg_scores, nl_cap, status = interrogate_pil(
                 image=im,
                 model1_key=req.model,
                 model2_key=req.model2,
@@ -807,6 +951,7 @@ def on_app_started(_demo, app):
             "tags": tags_list,
             "scores": scores,
             "categories": cat_scores,
+            "subgroups": sg_scores,
             "ratings": ratings,
             "nl_caption": nl_cap,
             "status": status,
