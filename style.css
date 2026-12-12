@@ -1,0 +1,16 @@
+#reforge_tagger_send_row {
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+#reforge_tagger_send_row button {
+    min-width: 130px;
+}
+
+#reforge_tagger_model_box {
+    padding: 8px;
+}
+
+#reforge_tagger_output_tags textarea {
+    font-family: var(--font-mono, monospace);
+}
