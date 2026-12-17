@@ -427,7 +427,16 @@ def test_reforge_gradio4_ui_integration() -> None:
             assert r.status_code == 200 and len(r.json()["models"]) >= 17, r.text
             r_u = client.post("/tagger/v1/unload")
             assert r_u.status_code == 200
-            print(f"ok   real reForge Gradio 4 ui.create_ui() + paste buttons + REST API ({len(r.json()['models'])} models)")
+            r_oa = client.get("/openapi.json")
+            assert r_oa.status_code == 200, r_oa.text
+            oa = r_oa.json()
+            assert "/tagger/v1/interrogate" in oa.get("paths", {}), oa.get("paths", {}).keys()
+            assert "InterrogateRequest" in oa.get("components", {}).get("schemas", {})
+            r_docs = client.get("/docs")
+            assert r_docs.status_code == 200
+            r_bad_b64 = client.post("/tagger/v1/interrogate", json={"image": "not-valid-image-bytes"})
+            assert r_bad_b64.status_code == 400
+            print(f"ok   real reForge Gradio 4 ui.create_ui() + paste buttons + REST API + OpenAPI ({len(r.json()['models'])} models)")
     finally:
         os.chdir(prev_cwd)
 

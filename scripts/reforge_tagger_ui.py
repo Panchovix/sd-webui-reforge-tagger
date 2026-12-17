@@ -846,37 +846,43 @@ def on_ui_tabs():
     return [(tagger_tab, "Tagger", "reforge_tagger_tab")]
 
 
+from pydantic import BaseModel, Field
+
+
+class InterrogateRequest(BaseModel):
+    image: str
+    model: str = DEFAULT_MODEL_1
+    model2: str = "None"
+    merge_mode: str = "Average"
+    device: str = "Auto"
+    precision: str = "Auto"
+    unload_after: bool = True
+    use_model_defaults: bool = True
+    threshold: float = 0.35
+    character_threshold: float = 0.85
+    copyright_threshold: float = 0.25
+    style_threshold: float = 0.20
+    meta_threshold: float = 0.25
+    rating_threshold: float = 0.45
+    use_subgroup_thresholds: bool = False
+    clothing_threshold: Optional[float] = None
+    camera_threshold: Optional[float] = None
+    pose_threshold: Optional[float] = None
+    enabled_subgroups: List[str] = Field(default_factory=lambda: list(SUBGROUPS))
+    replace_underscore: bool = True
+    escape_brackets: bool = False
+    include_rating: bool = False
+    keep_tags: str = ""
+    exclude_tags: str = ""
+    additional_tags: str = ""
+
+
+InterrogateRequest.model_rebuild(_types_namespace=globals())
+
+
 def on_app_started(_demo, app):
     """Register lightweight REST API endpoints under /tagger/v1/*."""
     from fastapi import HTTPException
-    from pydantic import BaseModel
-
-    class InterrogateRequest(BaseModel):
-        image: str
-        model: str = DEFAULT_MODEL_1
-        model2: str = "None"
-        merge_mode: str = "Average"
-        device: str = "Auto"
-        precision: str = "Auto"
-        unload_after: bool = True
-        use_model_defaults: bool = True
-        threshold: float = 0.35
-        character_threshold: float = 0.85
-        copyright_threshold: float = 0.25
-        style_threshold: float = 0.20
-        meta_threshold: float = 0.25
-        rating_threshold: float = 0.45
-        use_subgroup_thresholds: bool = False
-        clothing_threshold: Optional[float] = None
-        camera_threshold: Optional[float] = None
-        pose_threshold: Optional[float] = None
-        enabled_subgroups: List[str] = list(SUBGROUPS)
-        replace_underscore: bool = True
-        escape_brackets: bool = False
-        include_rating: bool = False
-        keep_tags: str = ""
-        exclude_tags: str = ""
-        additional_tags: str = ""
 
     @app.get("/tagger/v1/interrogators")
     def api_list_interrogators():
