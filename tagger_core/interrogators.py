@@ -434,10 +434,15 @@ class PixAIV1Interrogator(BaseInterrogator):
         with torch.device("meta"):
             model = ViTDetCls(cfg)
         state = load_file(str(weights_path), device="cpu")
+        # Cast only real weights. Module.to(dtype=...) would discard the
+        # imaginary part of the complex64 RoPE rotations, even for fp32.
+        for name, tensor in state.items():
+            if tensor.is_floating_point():
+                state[name] = tensor.to(device=device, dtype=dtype)
         model.load_state_dict(state, strict=True, assign=True)
         del state
         model.refresh_rope_buffers()
-        model.eval().to(device=device, dtype=dtype)
+        model.eval().to(device=device)
 
         self.model = model
         self._device = device

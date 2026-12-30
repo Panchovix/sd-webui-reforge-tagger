@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -22,6 +23,7 @@ if str(EXT_ROOT) not in sys.path:
 from tagger_core.batch import run_batch
 from tagger_core.interrogators import (
     MANAGER,
+    PixAIV1Interrogator,
     TagResult,
     call_openai_vlm,
     discover_local_interrogators,
@@ -86,8 +88,8 @@ def test_preprocessors() -> None:
     print("ok   preprocessors (WD timm BGR, WD ONNX NHWC, PixAI v1.0 RGB black-pad, PixAI v0.9, ML-Danbooru, AnimeTIMM)")
 
 
-def test_vitdet_tiny_forward() -> None:
-    cfg = {
+def _tiny_vitdet_config() -> dict:
+    return {
         "num_classes": 12,
         "img_size": 56,
         "patch_size": 14,
@@ -108,12 +110,40 @@ def test_vitdet_tiny_forward() -> None:
         "ln_post": False,
         "bias_patch_embed": False,
     }
-    m = ViTDetCls(cfg).eval()
+
+
+def test_vitdet_tiny_forward() -> None:
+    m = ViTDetCls(_tiny_vitdet_config()).eval()
     x = torch.randn(1, 3, 56, 56)
     with torch.inference_mode():
         y = m(x)
     assert tuple(y.shape) == (1, 12) and torch.isfinite(y).all()
     print("ok   ViTDetCls forward pass produces finite logits")
+
+
+def test_pixai_v1_loader_preserves_rope() -> None:
+    from safetensors.torch import save_file
+
+    cfg = _tiny_vitdet_config()
+    reference = ViTDetCls(cfg).eval()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        save_file(reference.state_dict(), str(root / "model.safetensors"))
+        tagger = PixAIV1Interrogator(local_dir=root)
+        # CPU normally forces fp32. Exercise the other weight conversions on CPU too.
+        for dtype in (torch.float32, torch.float16, torch.bfloat16):
+            with patch("tagger_core.interrogators.resolve_torch_dtype", return_value=dtype):
+                tagger.load("CPU")
+            assert all(p.dtype == dtype for p in tagger.model.parameters())
+            for actual, expected in zip(tagger.model.blocks, reference.blocks):
+                # Both windowed and global attention need the full complex phase.
+                torch.testing.assert_close(actual.attn.freqs_cis, expected.attn.freqs_cis, rtol=0, atol=0)
+            if dtype == torch.float32:
+                x = torch.randn(1, 3, cfg["img_size"], cfg["img_size"])
+                with torch.inference_mode():
+                    torch.testing.assert_close(tagger.model(x), reference(x))
+    print("ok   PixAI v1.0 loader preserves complex RoPE with fp32/fp16/bf16 weights")
 
 
 def test_postprocess_and_merge() -> None:
@@ -444,6 +474,7 @@ def test_reforge_gradio4_ui_integration() -> None:
 def main() -> int:
     test_preprocessors()
     test_vitdet_tiny_forward()
+    test_pixai_v1_loader_preserves_rope()
     test_postprocess_and_merge()
     test_subgroups_and_thresholds()
     test_presets_and_batch()
