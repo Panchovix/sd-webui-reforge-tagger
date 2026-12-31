@@ -1,4 +1,4 @@
-"""reForge Gradio 4 UI tab and REST API for sd-webui-reforge-tagger."""
+"""reForge Gradio 6 UI tab and REST API for sd-webui-reforge-tagger."""
 
 from __future__ import annotations
 

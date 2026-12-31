@@ -1,6 +1,6 @@
 # reForge Tagger (`sd-webui-reforge-tagger`)
 
-Lightweight Gradio 4 image-tagging extension built for **Stable Diffusion WebUI reForge**.
+Lightweight Gradio 6 image-tagging extension built for **Stable Diffusion WebUI reForge**.
 
 Runs modern PyTorch taggers natively on GPU (`BF16`/`FP16`/`FP32`) or CPU with **zero extra required dependencies** (uses `torch`, `torchvision`, `timm`, `safetensors`, `huggingface_hub`, and `Pillow` already shipped with reForge).
 

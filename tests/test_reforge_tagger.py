@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU unit tests and live reForge Gradio 4 UI/API integration checks for sd-webui-reforge-tagger."""
+"""CPU unit tests and live reForge Gradio 6 UI/API integration checks for sd-webui-reforge-tagger."""
 
 from __future__ import annotations
 
@@ -377,7 +377,7 @@ def test_local_pixai_v09_onnx_if_present() -> None:
         os.environ.pop("REFORGE_TAGGER_MODELS_DIR", None)
 
 
-def test_reforge_gradio4_ui_integration() -> None:
+def test_reforge_gradio6_ui_integration() -> None:
     reforge_env = os.environ.get("REFORGE_ROOT", "").strip()
     reforge_dir = Path(reforge_env) if reforge_env else EXT_ROOT.parent.parent
     if not (reforge_dir / "modules" / "ui.py").is_file():
@@ -434,9 +434,9 @@ def test_reforge_gradio4_ui_integration() -> None:
                 "reforge_tagger_subgroups",
             }
             missing = required - elem_ids
-            assert not missing, f"Missing Gradio 4 elem_ids: {missing}"
+            assert not missing, f"Missing Gradio 6 elem_ids: {missing}"
 
-            # Verify zero broken dependency targets across entire compiled Gradio 4 app
+            # Verify zero broken dependency targets across entire compiled Gradio 6 app
             comp_ids = {c["id"] for c in cfg.get("components", [])}
             for dep in cfg.get("dependencies", []):
                 for cid in list(dep.get("inputs", [])) + list(dep.get("outputs", [])):
@@ -466,7 +466,7 @@ def test_reforge_gradio4_ui_integration() -> None:
             assert r_docs.status_code == 200
             r_bad_b64 = client.post("/tagger/v1/interrogate", json={"image": "not-valid-image-bytes"})
             assert r_bad_b64.status_code == 400
-            print(f"ok   real reForge Gradio 4 ui.create_ui() + paste buttons + REST API + OpenAPI ({len(r.json()['models'])} models)")
+            print(f"ok   real reForge Gradio 6 ui.create_ui() + paste buttons + REST API + OpenAPI ({len(r.json()['models'])} models)")
     finally:
         os.chdir(prev_cwd)
 
@@ -480,7 +480,7 @@ def main() -> int:
     test_presets_and_batch()
     test_openai_vlm_http_client()
     test_local_pixai_v09_onnx_if_present()
-    test_reforge_gradio4_ui_integration()
+    test_reforge_gradio6_ui_integration()
     print("ALL_REFORGE_TAGGER_TESTS_PASS")
     return 0
 
